@@ -2,7 +2,7 @@
 
 Existing GitHub Pages dashboard: https://richlaabs69.github.io/colorado-road-weather/
 
-The four existing corridors, NWS point forecasts and alerts, filtering, manual refresh, and five-minute refresh remain in place. Official CDOT reports are read from a separate Cloudflare Worker. Never store credentials in GitHub, browser storage, or frontend code.
+The four existing corridors, NWS point forecasts and alerts, filtering, manual refresh, and 15-minute refresh remain in place. Official CDOT reports are read from a separate Cloudflare Worker. Never store credentials in GitHub, browser storage, or frontend code.
 
 ## Backend
 

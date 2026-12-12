@@ -141,6 +141,6 @@ function mountRoads() {
     finally { clearTimeout(timer); loading = false; render(); }
   }
   document.querySelector('#refresh').addEventListener('click', refreshRoads);
-  render(); refreshRoads(); setInterval(refreshRoads, 300000); setInterval(render, 60000);
+  render(); refreshRoads(); setInterval(refreshRoads, 900000); setInterval(render, 60000);
 }
 if (typeof document !== 'undefined') mountRoads();
