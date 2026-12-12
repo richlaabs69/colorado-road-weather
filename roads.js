@@ -118,8 +118,9 @@ function mountRoads() {
       add(stations, 'summary', 'Road weather stations (' + d.stations.filter(s => s.fresh).length + ' current / ' + d.stations.length + ' returned)');
       if (!d.stations.length) add(stations, 'p', 'No matching station readings available for this corridor.');
       for (const s of d.stations) {
-        const readings = (s.sensors || []).filter(s => ['temperature', 'road surface temperature', 'average wind speed', 'gust wind speed', 'visibility'].includes(s.type));
-        add(stations, 'p', (s.publicName || s.name) + ' · ' + direction(s) + '\n' + (s.fresh ? readings.map(x => x.type + ': ' + x.currentReading + (x.type.includes('temperature') ? ' °C' : x.type.includes('speed') ? ' m/s' : ' m')).join(' · ') : 'Readings withheld: station is stale, offline, or has an unknown timestamp.') + '\nReported: ' + stamp(s.lastUpdated), s.fresh ? '' : 'unknown');
+        const surfaceError = (s.sensors || []).some(x => x.type === 'road surface sensor error' && x.currentReading !== 'none');
+        const readings = (s.sensors || []).filter(x => ['temperature', 'road surface temperature', 'average wind speed', 'gust wind speed', 'visibility'].includes(x.type) && x.currentReading !== '' && Number.isFinite(Number(x.currentReading)) && !(surfaceError && x.type === 'road surface temperature')); 
+        add(stations, 'p', (s.publicName || s.name) + ' · ' + direction(s) + '\n' + (s.fresh ? readings.map(x => x.type + ': ' + x.currentReading + (x.type.includes('temperature') ? ' °C' : x.type.includes('speed') ? ' m/s' : ' m')).join(' · ') : 'Readings withheld: station is stale, offline, or has an unknown timestamp.') + (surfaceError ? '\nSurface temperature withheld: sensor reports an error.' : '') + '\nReported: ' + stamp(s.lastUpdated), s.fresh ? '' : 'unknown');
       }
     }
     banner.replaceChildren();
