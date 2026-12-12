@@ -1,0 +1,69 @@
+{
+  "source": "CDOT COtrip via existing public Worker",
+  "retrievedAt": "2026-12-12T03:39:49.898Z",
+  "sections": [
+    {
+      "id": "250",
+      "name": "I-25, between MP 0 (near Raton Pass) and Exit 52: CO 69 (near Walsenburg)",
+      "routeName": "I-25",
+      "primaryMP": 0.021500240517978587,
+      "secondaryMP": 50.06994515341307
+    },
+    {
+      "id": "251",
+      "name": "I-25, between CO 10; US 160 (near Walsenburg) and Exit 99A: CO 96; 6th Street (Pueblo)",
+      "routeName": "I-25",
+      "primaryMP": 50.06994515341307,
+      "secondaryMP": 98.61884150660148
+    },
+    {
+      "id": "252",
+      "name": "I-25, between Exit 98B: 1st Street (Pueblo) and Exit 142: Bijou Street (Colorado Springs)",
+      "routeName": "I-25",
+      "primaryMP": 98.61884150660148,
+      "secondaryMP": 141.22790692197725
+    },
+    {
+      "id": "253",
+      "name": "I-25, between Exit 141: US 24; Cimarron Street (Colorado Springs) and Exit 167: Greenland (near Monument Hill)",
+      "routeName": "I-25",
+      "primaryMP": 141.22790692197725,
+      "secondaryMP": 163.91807099143492
+    },
+    {
+      "id": "254",
+      "name": "I-25, between Exit 163: County Line Road (near Monument Hill) and Exit 187: Happy Canyon Road (near Castle Rock)",
+      "routeName": "I-25",
+      "primaryMP": 163.91807099143492,
+      "secondaryMP": 184.3930489088311
+    },
+    {
+      "id": "255",
+      "name": "I-25, between Exit 184: CO 86; US 85; Meadows Parkway (near Castle Rock) and Exit 194: E-470; C-470 (Lone Tree)",
+      "routeName": "I-25",
+      "primaryMP": 184.3930489088311,
+      "secondaryMP": 193.07041076450332
+    },
+    {
+      "id": "257",
+      "name": "I-25, between Exit 193: Lincoln Avenue (Lone Tree) and Exit 229: CO 7 (Broomfield)",
+      "routeName": "I-25",
+      "primaryMP": 193.07041076450332,
+      "secondaryMP": 229.1069993857857
+    },
+    {
+      "id": "258",
+      "name": "I-25, between Exit 229: CO 7 (Broomfield) and Exit 271: Mountain Vista Drive (near Fort Collins)",
+      "routeName": "I-25",
+      "primaryMP": 229.1069993857857,
+      "secondaryMP": 269.594687835548
+    },
+    {
+      "id": "259",
+      "name": "I-25, between Exit 269A/269B: CO 14 (near Fort Collins) and the Wyoming Border (18 miles north of the Wellington area)",
+      "routeName": "I-25",
+      "primaryMP": 269.594687835548,
+      "secondaryMP": 298.8789999876317
+    }
+  ]
+}
