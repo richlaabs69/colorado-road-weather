@@ -1,0 +1,55 @@
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const source=fs.readFileSync('worker.js','utf8');
+const worker=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {parseWyoming,mountainTime};').toString('base64'));
+const html=fs.readFileSync('fixtures/wydot-i25.html','utf8');
+const report=worker.parseWyoming(html);
+assert.equal(report.location,'Between the Colorado State Line and Cheyenne');
+assert.ok(!report.restrictions.includes('35000'),'Exclude restrictions north of Cheyenne');
+assert.equal(report.reportedAt,'2026-12-12T02:46:00.000Z');
+assert.equal(worker.mountainTime('Jul 11, 2026, 07:46 PM'),'2026-07-12T01:46:00.000Z');
+assert.equal(worker.mountainTime('Nov 1, 2026, 01:30 AM'),null,'Ambiguous DST timestamp unverified');
+assert.throws(()=>worker.parseWyoming('<tr><td>Between Cheyenne and Exit 29, Whitaker Rd</td></tr>'));
+assert.throws(()=>worker.parseWyoming(html.replace('Between the Colorado State Line and Cheyenne','changed schema')));
+assert.throws(()=>worker.parseWyoming(html+html),'Duplicate target row must fail closed');
+const health=await worker.default.fetch(new Request('https://test/api/health'),{},{});
+assert.equal((await health.json()).configured,false);
+const feeds=await worker.default.fetch(new Request('https://test/api/feeds'),{},{});
+assert.equal(feeds.status,503,'Missing key never yields verified road status');
+assert.equal(feeds.headers.get('Access-Control-Allow-Origin'),'https://richlaabs69.github.io');
+console.log('Passed exact WYDOT row isolation, winter/summer/DST timestamps, malformed/duplicate reports, missing-secret and CORS checks.');
+// Verify additive response compatibility, independent provider outages and cache behavior.
+const originalFetch=globalThis.fetch;
+let puts=0, seenPaths=[];
+globalThis.caches={default:{match:async()=>null,put:async()=>{puts++;}}};
+const context={waitUntil:p=>p};
+try {
+  globalThis.fetch=async url=>{
+    const u=new URL(url); seenPaths.push(u.hostname+u.pathname);
+    if(u.hostname==='wyoroad.info')return new Response(html);
+    return new Response(JSON.stringify({type:'FeatureCollection',features:[]}),{headers:{Timestamp:'test'}});
+  };
+  let response=await worker.default.fetch(new Request('https://test/api/feeds'),{CDOT_API_KEY:'test-only-placeholder'},context);
+  let body=await response.json();
+  assert.equal(response.status,200);
+  assert.equal(body.complete,true);
+  assert.equal(body.wyoming.complete,true);
+  assert.equal(Object.keys(body.feeds).join(','),'roadConditions,incidents,plannedEvents,weatherStations');
+  assert.equal(puts,1);
+  assert.equal(JSON.stringify(body).includes('test-only-placeholder'),false);
+  globalThis.fetch=async url=>new URL(url).hostname==='wyoroad.info'?new Response('changed schema'):new Response(JSON.stringify({type:'FeatureCollection',features:[]}));
+  response=await worker.default.fetch(new Request('https://test/api/feeds'),{CDOT_API_KEY:'test-only-placeholder'},context);
+  body=await response.json();
+  assert.equal(response.status,200,'WYDOT outage must not discard working CDOT feeds');
+  assert.equal(body.wyoming.complete,false);
+  assert.equal(body.complete,true,'Existing complete flag remains CDOT-specific');
+  assert.equal(puts,1,'Incomplete WYDOT response must not be cached');
+  globalThis.fetch=async url=>new URL(url).hostname==='wyoroad.info'?new Response(html):new Response('denied',{status:403});
+  response=await worker.default.fetch(new Request('https://test/api/feeds'),{CDOT_API_KEY:'test-only-placeholder'},context);
+  body=await response.json();
+  assert.equal(response.status,502);
+  assert.equal(body.complete,false);
+  assert.equal(body.wyoming.complete,true);
+  assert.equal(puts,1);
+} finally {globalThis.fetch=originalFetch; delete globalThis.caches;}
+console.log('Passed combined feed response, provider outages, cache rules and credential non-disclosure.');

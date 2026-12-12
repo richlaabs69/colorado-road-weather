@@ -4,7 +4,9 @@ const CORRIDORS = [
   { ids: ['137', '140', '202'], routes: ['CO131', 'CO134', 'US40'], box: [-106.94, 40.04, -106.37, 40.17] },
   { ids: ['137'], routes: ['CO131'], box: [-106.94, 39.69, -106.63, 40.17] },
   { ids: ['261', '262', '483', '484'], routes: ['I70'], mp: [30.48, 157] },
-  { ids: ['484', '456', '457', '458', '459', '270', '271', '272', '273', '274'], routes: ['I70'], mp: [157, 274.08] }
+  { ids: ['484', '456', '457', '458', '459', '270', '271', '272', '273', '274'], routes: ['I70'], mp: [157, 274.08] },
+  // Expected official reporting IDs verified against CDOT; extents come from each live feature.
+  { ids: ['250', '251', '252', '253', '254', '255', '257', '258', '259'], routes: ['I25'], mp: [0, 298.8789999876317], dynamic: true }
 ];
 
 function routeCode(name = '') {
@@ -47,7 +49,10 @@ function distinct(features) {
 function corridorData(data, i, now = Date.now()) {
   const corridor = CORRIDORS[i], feeds = data.feeds || {};
   const usable = name => feeds[name]?.complete === true && fresh(feeds[name].fetchedAt, now, 15);
-  const roads = usable('roadConditions') ? distinct(feeds.roadConditions.features).filter(f => corridor.ids.includes(String(f.properties.id))) : [];
+  const roads = usable('roadConditions') ? distinct(feeds.roadConditions.features).filter(f => corridor.dynamic
+    ? corridor.routes.includes(routeCode(f.properties.routeName))
+    : corridor.ids.includes(String(f.properties.id))) : [];
+  if (corridor.dynamic) roads.sort((a, b) => Number(b.properties.primaryMP) - Number(a.properties.primaryMP));
   const roadReports = roads.map(f => {
     const conditions = (f.properties.currentConditions || []).filter(c => activeCondition(c, now));
     const observations = conditions.filter(c => c.sourceType === 'OPERATOR' || c.sourceType === 'MDSS');
@@ -68,7 +73,14 @@ function corridorData(data, i, now = Date.now()) {
   })) : [];
   return { roads: roadReports, events, stations,
     missing: ['roadConditions', 'incidents', 'plannedEvents', 'weatherStations'].filter(n => !usable(n)),
-    roadCoverage: roadReports.length === corridor.ids.length && roadReports.every(r => r.fresh) };
+    roadCoverage: corridor.ids.every(id => roadReports.some(r => String(r.id) === id)) && roadReports.every(r => r.fresh) };
+}
+
+const WYDOT_URL = 'https://wyoroad.info/pls/Browse/WRR.RoutesResults?SelectedRoute=I25';
+function wyomingData(data, now = Date.now()) {
+  const w = data.wyoming;
+  if (!w || !w.complete || !fresh(w.fetchedAt, now, 15) || !w.report) return null;
+  return { ...w.report, fresh: fresh(w.report.reportedAt, now, 120) };
 }
 
 function mountRoads() {
@@ -92,6 +104,14 @@ function mountRoads() {
       panel.replaceChildren();
       if (!snapshot) { add(panel, 'p', 'CDOT road data unavailable — conditions and restrictions unverified.', 'unknown'); continue; }
       const d = corridorData(snapshot, i, now);
+      if (i === 4) {
+        add(panel, 'h3', 'Official WYDOT report · Colorado state line–Cheyenne');
+        const w = wyomingData(snapshot, now);
+        const link = add(panel, 'a', 'WYDOT I-25 conditions'); link.href = WYDOT_URL;
+        if (w) {
+          add(panel, 'p', w.location + '\nConditions: ' + w.conditions + '\nAdvisories: ' + w.advisories + '\nRestrictions: ' + w.restrictions + '\nWYDOT reported: ' + stamp(w.reportedAt) + (w.fresh ? '' : ' · STALE / unverified') + '\nDirection: not specified by WYDOT. This report does not establish current opening status.', 'road-report warning');
+        } else add(panel, 'p', 'WYDOT coverage unavailable or stale — verify the official report before travel.', 'unknown');
+      }
       add(panel, 'h3', 'Official CDOT reports');
       add(panel, 'p', (lastFailure ? 'Refresh failed. Showing last received reports. ' : '') + 'Feed retrieved: ' + stamp(snapshot.fetchedAt) + '. ' + (d.roadCoverage ? 'Reports available for monitored road segments.' : 'Pavement coverage incomplete or stale — verify with COtrip.'), d.roadCoverage && !lastFailure ? '' : 'warning');
       if (d.missing.length) add(panel, 'p', 'Unavailable or stale feeds: ' + d.missing.join(', '), 'warning');
@@ -99,7 +119,7 @@ function mountRoads() {
         const details = document.createElement('details'); panel.append(details);
         const summary = add(details, 'summary', report.name + ' — ' + (report.observations.map(c => c.conditionDescription).join('; ') || 'Pavement unknown') + (report.fresh ? '' : ' · STALE'));
         summary.className = report.fresh ? '' : 'warning';
-        add(details, 'p', 'CDOT reporting segment; it may extend beyond this corridor. Direction: not specified by this road-condition feed.');
+        add(details, 'p', 'CDOT section ' + report.id + ' · Official extent: MP ' + Number(report.primaryMP).toFixed(3) + '–' + Number(report.secondaryMP).toFixed(3) + '. The named reporting area may extend beyond this corridor. Direction: not specified by this road-condition feed.');
         for (const c of report.observations) add(details, 'p', c.conditionDescription + (c.additionalData ? ' · ' + c.additionalData : '') + '\nConfirmed: ' + stamp(c.confirmationTime || c.updateTime) + (fresh(c.confirmationTime || c.updateTime, now, 120) ? '' : ' · STALE / timestamp unknown'), 'road-report');
         if (!report.observations.length) add(details, 'p', 'No current pavement observation returned.', 'unknown');
         for (const c of report.forecasts) add(details, 'p', 'CDOT forecast — not a pavement observation: ' + (c.additionalData || c.conditionDescription));
