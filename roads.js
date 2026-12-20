@@ -1,5 +1,5 @@
 /* CDOT data comes from the backend. No credentials belong in this file. */
-const CDOT_ENDPOINT = 'https://colorado-road-watch-api.rich-laabs.workers.dev/api/feeds';
+const CDOT_ENDPOINT = (typeof API_BASE==='string'?API_BASE:'')+'/api/feeds';
 const CORRIDORS = [
   { ids: ['137', '140', '202'], routes: ['CO131', 'CO134', 'US40'], box: [-106.94, 40.04, -106.37, 40.17] },
   { ids: ['137'], routes: ['CO131'], box: [-106.94, 39.69, -106.63, 40.17] },
@@ -17,6 +17,7 @@ function overlap(a, b, c, d) { return Math.max(a, b) >= c && Math.min(a, b) <= d
 function matchesCorridor(feature, corridor) {
   const p = feature.properties || {};
   if (!corridor.routes.includes(routeCode(p.routeName))) return false;
+  if (!hasLocation(feature,corridor)) return false;
   if (corridor.mp) {
     const a = Number(p.startMarker ?? p.marker), b = Number(p.endMarker ?? p.startMarker ?? p.marker);
     return Number.isFinite(a) && Number.isFinite(b) && overlap(a, b, ...corridor.mp);
@@ -30,6 +31,11 @@ function matchesCorridor(feature, corridor) {
   const [west, south, east, north] = corridor.box;
   return overlap(Math.min(...points.map(p => p[0])), Math.max(...points.map(p => p[0])), west, east)
     && overlap(Math.min(...points.map(p => p[1])), Math.max(...points.map(p => p[1])), south, north);
+}
+function hasLocation(f,corridor){
+  const p=f.properties||{};
+  if(corridor.mp)return [p.startMarker??p.marker,p.endMarker??p.startMarker??p.marker].every(x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x)));
+  return Array.isArray(f.geometry?.coordinates)&&f.geometry.coordinates.length>0;
 }
 function timeValue(value) {
   if (value === null || value === undefined || value === '') return NaN;
@@ -46,6 +52,32 @@ function activeCondition(c, now) {
 function distinct(features) {
   return [...new Map(features.map(f => [String(f.properties.id), f])).values()];
 }
+function eventClassification(p) {
+  const msg=[p.type,p.travelerInformationMessage,JSON.stringify(p.additionalImpacts||''),JSON.stringify(p.laneImpacts||'')].join(' ').toLowerCase();
+  // Prefer qualified closures over broad keywords. When scope is ambiguous,
+  // do not upgrade it into a general highway closure.
+  if(/high.profile|blowover|blow over|commercial vehicles|\bGVW\b/i.test(msg)&&/clos|restrict|prohibit/.test(msg))return 'Vehicle-specific restriction';
+  if(/ramp|off-ramp|on-ramp|exit ramp|entrance ramp|shoulder/.test(msg)&&/clos|block/.test(msg))return 'Ramp / shoulder closure — verify limits';
+  if(/all lanes (?:are )?(?:closed|blocked)|road closed|highway closed|full closure|closed in both directions/.test(msg))return 'Reported road closure — verify extent';
+  if(/lane[s]?\s+(?:is |are )?(?:closed|blocked)|(?:left|right|one|two|three|multiple) lane|lane closure/.test(msg))return 'Lane closure — verify limits';
+  if(/chain law|traction law|chains required|traction restriction/.test(msg))return 'Traction / chain restriction';
+  if(/clos|block/.test(msg))return 'Closure reported — scope unverified';
+  if(/crash|collision/.test(msg))return 'Crash / incident';
+  return 'Incident / advisory';
+}
+function mergeSnapshots(previous,incoming) {
+  const feeds={};
+  for(const name of ['roadConditions','incidents','plannedEvents','weatherStations']){
+    const f=incoming?.feeds?.[name],old=previous?.feeds?.[name];
+    if(f?.complete===true&&Array.isArray(f.features)&&Number.isFinite(timeValue(f.fetchedAt))) feeds[name]=f;
+    else feeds[name]={complete:false,features:[],error:f?.error||'refresh_failed',lastGood:f?.lastGood?.complete?f.lastGood:old?.complete?old:old?.lastGood||null};
+  }
+  const w=incoming?.wyoming,old=previous?.wyoming;
+  const wyoming=w?.complete&&w.report?{...w}:{...w,complete:false,report:null,lastGood:w?.lastGood?.complete?w.lastGood:old?.complete?old:old?.lastGood||null};
+  const e=w?.incidents,oe=old?.incidents;
+  wyoming.incidents=e?.complete?e:{...e,complete:false,events:[],uncertain:[],lastGood:e?.lastGood?.complete?e.lastGood:oe?.complete?oe:oe?.lastGood||null};
+  return {fetchedAt:incoming?.fetchedAt||previous?.fetchedAt||null,feeds,wyoming};
+}
 function corridorData(data, i, now = Date.now()) {
   const corridor = CORRIDORS[i], feeds = data.feeds || {};
   const usable = name => feeds[name]?.complete === true && fresh(feeds[name].fetchedAt, now, 15);
@@ -59,19 +91,22 @@ function corridorData(data, i, now = Date.now()) {
     return { ...f.properties, observations, forecasts: conditions.filter(c => c.sourceType === 'NDFD'),
       fresh: observations.length > 0 && observations.every(c => fresh(c.confirmationTime || c.updateTime, now, 120)) };
   });
-  const events = [];
+  const events = [], unlocated = [];
   for (const name of ['incidents', 'plannedEvents']) {
     if (!usable(name)) continue;
-    for (const f of distinct(feeds[name].features).filter(f => matchesCorridor(f, corridor))) {
+    const all=distinct(feeds[name].features);
+    for (const f of all.filter(f=>corridor.routes.includes(routeCode(f.properties.routeName)) && !hasLocation(f,corridor))) unlocated.push({name, ...f.properties});
+    for (const f of all.filter(f => matchesCorridor(f, corridor))) {
       const p = f.properties, end = timeValue(p.clearTime), start = timeValue(p.startTime);
       if (Number.isFinite(end) && end <= now) continue;
-      events.push({ ...p, scheduled: name === 'plannedEvents', future: Number.isFinite(start) && start > now });
+      events.push({ ...p, scheduled: name === 'plannedEvents', future: Number.isFinite(start) && start > now, classification:eventClassification(p) });
     }
   }
   const stations = usable('weatherStations') ? distinct(feeds.weatherStations.features).filter(f => matchesCorridor(f, corridor)).map(f => ({
     ...f.properties, fresh: f.properties.communicationStatus === 'operational' && fresh(f.properties.lastUpdated, now, 30)
   })) : [];
-  return { roads: roadReports, events, stations,
+  if(usable('weatherStations')) for(const f of distinct(feeds.weatherStations.features).filter(f=>corridor.routes.includes(routeCode(f.properties.routeName))&&!hasLocation(f,corridor))) unlocated.push({name:'weatherStations',...f.properties});
+  return { roads: roadReports, events, stations, unlocated,
     missing: ['roadConditions', 'incidents', 'plannedEvents', 'weatherStations'].filter(n => !usable(n)),
     roadCoverage: corridor.ids.every(id => roadReports.some(r => String(r.id) === id)) && roadReports.every(r => r.fresh) };
 }
@@ -110,11 +145,31 @@ function mountRoads() {
         const link = add(panel, 'a', 'WYDOT I-25 conditions'); link.href = WYDOT_URL;
         if (w) {
           add(panel, 'p', w.location + '\nConditions: ' + w.conditions + '\nAdvisories: ' + w.advisories + '\nRestrictions: ' + w.restrictions + '\nWYDOT reported: ' + stamp(w.reportedAt) + (w.fresh ? '' : ' · STALE / unverified') + '\nDirection: not specified by WYDOT. This report does not establish current opening status.', 'road-report warning');
-        } else add(panel, 'p', 'WYDOT coverage unavailable or stale — verify the official report before travel.', 'unknown');
+        } else {add(panel, 'p', 'WYDOT coverage unavailable or stale — verify the official report before travel.', 'unknown');
+          const last=snapshot.wyoming?.complete?snapshot.wyoming:snapshot.wyoming?.lastGood;
+          if(last?.report)add(panel,'p','Previously reported (current status unverified): '+last.report.restrictions+' · '+stamp(last.report.reportedAt),'warning');
+        }
+      }
+      if(i===4){
+        const we=snapshot.wyoming?.incidents;
+        const current=we?.complete&&fresh(we.fetchedAt,now,15);
+        add(panel,'h4','WYDOT district incident comments');
+        if(!current)add(panel,'p','WYDOT incident coverage unavailable or stale. No current opening or incident clearance can be inferred.','warning');
+        else if(!we.events.length)add(panel,'p','No matching southern-approach messages returned; not an all-clear.');
+        for(const e of (current?we.events:we?.lastGood?.events)||[])add(panel,'p',(current?'Official WYDOT comment':'Previously listed — current status unverified')+' · MP '+e.milepost+' · '+(e.direction||'direction unknown')+' · '+e.message+' · incident timestamp not supplied','road-report warning');
+        for(const e of (current?we.uncertain:we?.lastGood?.uncertain)||[])add(panel,'p','Possible I-25 corridor impact — location unverified: '+e.message,'warning');
       }
       add(panel, 'h3', 'Official CDOT reports');
       add(panel, 'p', (lastFailure ? 'Refresh failed. Showing last received reports. ' : '') + 'Feed retrieved: ' + stamp(snapshot.fetchedAt) + '. ' + (d.roadCoverage ? 'Reports available for monitored road segments.' : 'Pavement coverage incomplete or stale — verify with COtrip.'), d.roadCoverage && !lastFailure ? '' : 'warning');
       if (d.missing.length) add(panel, 'p', 'Unavailable or stale feeds: ' + d.missing.join(', '), 'warning');
+      for(const name of d.missing){
+        const current=snapshot.feeds[name],last=current?.complete?current:current?.lastGood;
+        if(last?.fetchedAt){
+          add(panel,'p',name+' last successful retrieval: '+stamp(last.fetchedAt)+' — not verified current.','warning');
+          if(name==='incidents') for(const f of distinct(last.features||[]).filter(f=>matchesCorridor(f,CORRIDORS[i])))add(panel,'p','Previously listed — current status unverified: '+f.properties.travelerInformationMessage,'road-report warning');
+        }
+      }
+      if(d.unlocated.length)add(panel,'p',d.unlocated.length+' route-matching records lack usable location data; corridor assignment unverified.','warning');
       for (const report of d.roads) {
         const details = document.createElement('details'); panel.append(details);
         const summary = add(details, 'summary', report.name + ' — ' + (report.observations.map(c => c.conditionDescription).join('; ') || 'Pavement unknown') + (report.fresh ? '' : ' · STALE'));
@@ -125,15 +180,15 @@ function mountRoads() {
         for (const c of report.forecasts) add(details, 'p', 'CDOT forecast — not a pavement observation: ' + (c.additionalData || c.conditionDescription));
       }
       add(panel, 'h4', 'Incidents and restrictions');
-      const incidents = d.events.filter(e => !e.scheduled);
+      const incidents = d.events.filter(e => !e.scheduled && !e.future);
       if (!incidents.length) add(panel, 'p', d.missing.includes('incidents') ? 'Incident and traction restrictions unverified.' : 'No matching active incidents or traction restrictions returned. This does not establish that the road is open or unrestricted.');
       for (const e of incidents) {
-        add(panel, 'p', e.type + ' · ' + direction(e) + '\n' + e.travelerInformationMessage + '\nCDOT updated: ' + stamp(e.lastUpdated), 'road-report warning');
+        add(panel, 'p', e.classification + ' · ' + e.type + ' · ' + direction(e) + '\n' + e.travelerInformationMessage + '\nCDOT updated: ' + stamp(e.lastUpdated), 'road-report warning');
       }
-      const planned = d.events.filter(e => e.scheduled).sort((a, b) => timeValue(a.startTime) - timeValue(b.startTime));
+      const planned = d.events.filter(e => e.scheduled || e.future).sort((a, b) => timeValue(a.startTime) - timeValue(b.startTime));
       const plans = document.createElement('details'); panel.append(plans);
       add(plans, 'summary', 'Scheduled work and closures (' + planned.length + ')');
-      for (const e of planned) add(plans, 'p', (e.future ? 'Upcoming scheduled event' : 'Within scheduled window — actual activation unverified') + ' · ' + direction(e) + '\n' + e.travelerInformationMessage + '\nSchedule: ' + stamp(e.startTime) + ' to ' + stamp(e.clearTime) + '\nCDOT updated: ' + stamp(e.lastUpdated));
+      for (const e of planned) add(plans, 'p', (e.future ? 'Future-dated event — not active' : 'Within scheduled window — actual activation unverified') + ' · ' + direction(e) + '\n' + e.travelerInformationMessage + '\nSchedule: ' + stamp(e.startTime) + ' to ' + stamp(e.clearTime) + '\nCDOT updated: ' + stamp(e.lastUpdated));
       const stations = document.createElement('details'); panel.append(stations);
       add(stations, 'summary', 'Road weather stations (' + d.stations.filter(s => s.fresh).length + ' current / ' + d.stations.length + ' returned)');
       if (!d.stations.length) add(stations, 'p', 'No matching station readings available for this corridor.');
@@ -144,7 +199,7 @@ function mountRoads() {
       }
     }
     banner.replaceChildren();
-    add(banner, 'span', snapshot && !lastFailure ? 'Official CDOT feeds connected. Review segment timestamps and coverage below. ' : 'CDOT feed unavailable or refresh failed. Road conditions may be unverified. ');
+    add(banner, 'span', snapshot && !lastFailure && Object.values(snapshot.feeds).every(f=>fresh(f.fetchedAt,now,15)) ? 'Official CDOT feeds connected. Review segment timestamps and coverage below. ' : 'One or more road feeds unavailable, stale or degraded. Check provider status below. ');
     const link = add(banner, 'a', 'Check COtrip before departure'); link.href = 'https://www.cotrip.org/';
     add(banner, 'span', ' or call 511. Forecasts are not road observations. Use only while parked.');
   }
@@ -156,8 +211,8 @@ function mountRoads() {
       const response = await fetch(CDOT_ENDPOINT, { signal: controller.signal });
       const data = await response.json();
       if (!data.feeds || !data.fetchedAt || !Object.values(data.feeds).every(f => Array.isArray(f.features))) throw Error('Invalid feed');
-      snapshot = data; lastFailure = !response.ok;
-    } catch { lastFailure = true; }
+      snapshot = mergeSnapshots(snapshot,data); lastFailure = !response.ok || Object.values(snapshot.feeds).some(f=>!f.complete) || !snapshot.wyoming?.complete || !snapshot.wyoming?.incidents?.complete;
+    } catch { snapshot = mergeSnapshots(snapshot,null); lastFailure = true; }
     finally { clearTimeout(timer); loading = false; render(); }
   }
   document.querySelector('#refresh').addEventListener('click', refreshRoads);
